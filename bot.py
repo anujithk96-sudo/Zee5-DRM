@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import time
 import asyncio
 import yt_dlp
@@ -13,6 +14,8 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQ
 # ലോഗിങ് സെറ്റ് ചെയ്യുക
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m|\[[0-9;]*m")
 
 # Required environment variables (configure these in your hosting platform)
 def load_config():
@@ -59,9 +62,9 @@ def get_video_duration(file_path):
 def get_progress_bar(percentage):
     try:
         pct = float(str(percentage).replace('%', '').strip())
-    except:
+    except Exception:
         pct = 0.0
-    completed = int(pct // 10)
+    completed = max(0, min(10, int(pct // 10)))
     remaining = 10 - completed
     return "█" * completed + "░" * remaining
 
@@ -70,12 +73,12 @@ def get_progress_hook(client, message, title="Downloading"):
     last_update_time = 0
     def progress_hook(d):
         nonlocal last_update_time
-        if d['status'] == 'downloading':
+        if d.get('status') == 'downloading':
             current_time = time.time()
             if current_time - last_update_time > 3:
-                percentage = d.get('_percent_str', '0%').strip()
-                speed = d.get('_speed_str', 'N/A').strip()
-                eta = d.get('_eta_str', 'N/A').strip()
+                percentage = ANSI_ESCAPE_RE.sub("", d.get('_percent_str', '0%')).strip()
+                speed = ANSI_ESCAPE_RE.sub("", d.get('_speed_str', 'N/A')).strip()
+                eta = ANSI_ESCAPE_RE.sub("", d.get('_eta_str', 'N/A')).strip()
                 bar = get_progress_bar(percentage)
                 try:
                     asyncio.run_coroutine_threadsafe(
@@ -142,7 +145,7 @@ async def settings_callback(client, callback_query: CallbackQuery):
             await callback_query.answer("❌ No custom thumbnail to remove!", show_alert=True)
         try:
             await callback_query.message.edit_reply_markup(reply_markup=build_user_settings_keyboard(user_id))
-        except:
+        except Exception:
             pass
     await callback_query.answer()
 
@@ -163,7 +166,6 @@ def normalize_jiohotstar_url(raw_url):
     if parsed.scheme not in ("http", "https") or not allowed:
         raise ValueError("Please send a valid JioHotstar URL or hotstar.onelink.me short link.")
     if host == "hotstar.onelink.me":
-        # Resolve only the official Hotstar short-link host; reject redirects elsewhere.
         request = Request(raw_url, headers={"User-Agent": "Mozilla/5.0"})
         with urlopen(request, timeout=15) as response:
             final_url = response.geturl()
@@ -200,7 +202,6 @@ async def handle_user_inputs(client, message):
             await message.reply_text(f"❌ Link error: {exc}")
             return
         if custom_name:
-            # Keep filenames safe across Linux/Windows filesystems.
             custom_name = "".join(
                 ch for ch in custom_name if ch.isalnum() or ch in " ._-"
             ).strip(" .")[:100] or None
@@ -212,7 +213,7 @@ async def handle_user_inputs(client, message):
             return
 
         USER_URLS[user_id] = {"url": url, "custom_name": custom_name}
-        
+
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("🎵 Extract MP3 Audio", callback_data="dl|audio|mp3")],
             [
@@ -227,12 +228,12 @@ async def handle_user_inputs(client, message):
             await message.reply_text("❌ Please send a valid JioHotstar link with `-n custom_name` or use `/settings`.")
 
 # ഡൗൺലോഡ് പ്രോസസ്സ് ഹാൻഡ്‌ലർ
-@app.on_callback_query(filters.regex("^dl\|"))
+@app.on_callback_query(filters.regex("^dl\\|"))
 async def download_media(client, callback_query: CallbackQuery):
     data_parts = callback_query.data.split("|")
-    media_type = data_parts[1] 
+    media_type = data_parts[1]
     quality = data_parts[2]
-    
+
     user_id = callback_query.from_user.id
     user_data = USER_URLS.get(user_id)
 
@@ -265,7 +266,6 @@ async def download_media(client, callback_query: CallbackQuery):
             'geo_bypass': True,
         }
 
-    # Reliability tuning for ordinary, non-DRM media supported by yt-dlp.
     ydl_opts.update({
         "noplaylist": True,
         "retries": 5,
@@ -273,12 +273,19 @@ async def download_media(client, callback_query: CallbackQuery):
         "file_access_retries": 3,
         "socket_timeout": 30,
         "continuedl": True,
-        "overwrites": False,
+        "overwrites": True,
         "concurrent_fragment_downloads": 4,
         "ignoreerrors": False,
+        "nocolor": True,
+        "http_headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        },
     })
 
-    # cookies.txt ഫയൽ ഉണ്ടെങ്കിൽ അത് കോൺഫിഗറേഷനിൽ ചേർക്കുന്നു
+    proxy = os.environ.get("YTDLP_PROXY") or os.environ.get("HTTPS_PROXY")
+    if proxy:
+        ydl_opts["proxy"] = proxy
+
     if os.path.exists("cookies.txt"):
         ydl_opts['cookiefile'] = "cookies.txt"
 
@@ -286,11 +293,9 @@ async def download_media(client, callback_query: CallbackQuery):
     try:
         os.makedirs("downloads", exist_ok=True)
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            # yt-dlp is synchronous; run it in a worker thread so the bot
-            # can continue responding to other Telegram updates.
             info = await asyncio.to_thread(ydl.extract_info, url, download=True)
             filename = ydl.prepare_filename(info)
-            
+
             if media_type == "audio":
                 filename = os.path.splitext(filename)[0] + ".mp3"
 
@@ -298,10 +303,12 @@ async def download_media(client, callback_query: CallbackQuery):
             raise Exception("Downloaded file not found!")
 
         dir_name, orig_filename = os.path.split(filename)
-        name_part, ext = os.path.splitext(orig_filename)
-        
+        _, ext = os.path.splitext(orig_filename)
+
         if custom_name:
             new_filename = os.path.join(dir_name, f"{custom_name}{ext}")
+            if os.path.exists(new_filename):
+                os.remove(new_filename)
             os.rename(filename, new_filename)
             filename = new_filename
 
@@ -332,18 +339,26 @@ async def download_media(client, callback_query: CallbackQuery):
             )
 
         await status_msg.delete()
-        
+
         if os.path.exists(filename):
             os.remove(filename)
 
     except Exception as e:
         logger.exception("Media processing failed for user %s", user_id)
         try:
-            error_text = str(e).replace("<", "[").replace(">", "]")[:700]
+            clean_err = ANSI_ESCAPE_RE.sub("", str(e))
+            error_text = clean_err.replace("<", "[").replace(">", "]")[:700]
             lowered = error_text.lower()
             if "drm" in lowered or "widevine" in lowered or "license" in lowered:
-                reason = ("This title appears to use DRM protection. This bot supports "
-                          "only media that is legitimately downloadable without bypassing DRM.")
+                reason = (
+                    "This title appears to use DRM protection. This bot supports "
+                    "only media that is legitimately downloadable without bypassing DRM."
+                )
+            elif "api call was unsuccessful" in lowered:
+                reason = (
+                    f"{error_text}\n"
+                    "Update yt-dlp (pip install -U yt-dlp), verify cookies.txt, or check geo/proxy access."
+                )
             else:
                 reason = f"{error_text or 'Unknown extractor error'}\nCheck hosting logs for the full traceback."
             await status_msg.edit_text(f"❌ Download failed: {reason}")
