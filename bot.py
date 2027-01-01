@@ -37,7 +37,7 @@ USER_STATES = {}
 
 # Pyrogram ക്ലയന്റ് initialization
 app = Client(
-    "zee5_bot",
+    "jiohotstar_bot",
     api_id=API_ID,
     api_hash=API_HASH,
     bot_token=BOT_TOKEN
@@ -105,8 +105,8 @@ def build_user_settings_keyboard(user_id):
 @app.on_message(filters.command("start") & filters.private)
 async def start_command(client, message):
     await message.reply_text(
-        "👋 Hello! Welcome to Zee5 Downloader Bot.\n\n"
-        "Send any Zee5 link with `-n custom_name` for renaming, and download as Audio or Video!",
+        "👋 Hello! Welcome to JioHotstar Downloader Bot.\n\n"
+        "Send any JioHotstar link with `-n custom_name` for renaming, and download as Audio or Video!",
         reply_markup=build_user_settings_keyboard(message.from_user.id)
     )
 
@@ -146,22 +146,30 @@ async def settings_callback(client, callback_query: CallbackQuery):
             pass
     await callback_query.answer()
 
-# Accept Zee5 canonical links and Zee5 OneLink short links.
-def normalize_zee5_url(raw_url):
+def _is_jiohotstar_host(host):
+    return (
+        host == "hotstar.com"
+        or host.endswith(".hotstar.com")
+        or host == "jiohotstar.com"
+        or host.endswith(".jiohotstar.com")
+    )
+
+# Accept JioHotstar canonical links and short links.
+def normalize_jiohotstar_url(raw_url):
     raw_url = raw_url.strip().rstrip(".,)")
     parsed = urlparse(raw_url)
     host = (parsed.hostname or "").lower()
-    allowed = host == "zee5.com" or host.endswith(".zee5.com") or host == "zee5.onelink.me"
+    allowed = _is_jiohotstar_host(host) or host == "hotstar.onelink.me"
     if parsed.scheme not in ("http", "https") or not allowed:
-        raise ValueError("Please send a valid Zee5 URL or zee5.onelink.me short link.")
-    if host == "zee5.onelink.me":
-        # Resolve only the official Zee5 short-link host; reject redirects elsewhere.
+        raise ValueError("Please send a valid JioHotstar URL or hotstar.onelink.me short link.")
+    if host == "hotstar.onelink.me":
+        # Resolve only the official Hotstar short-link host; reject redirects elsewhere.
         request = Request(raw_url, headers={"User-Agent": "Mozilla/5.0"})
         with urlopen(request, timeout=15) as response:
             final_url = response.geturl()
         final_host = (urlparse(final_url).hostname or "").lower()
-        if not (final_host == "zee5.com" or final_host.endswith(".zee5.com")):
-            raise ValueError("The short link did not redirect to an official Zee5 page.")
+        if not _is_jiohotstar_host(final_host):
+            raise ValueError("The short link did not redirect to an official JioHotstar page.")
         return final_url
     return raw_url
 
@@ -181,12 +189,13 @@ async def handle_user_inputs(client, message):
         return
 
     text = message.text.strip() if message.text else ""
-    if "zee5.com" in text.lower() or "zee5.onelink.me" in text.lower():
+    lower_text = text.lower()
+    if "hotstar.com" in lower_text or "jiohotstar.com" in lower_text or "hotstar.onelink.me" in lower_text:
         parts = text.split("-n", 1)
         raw_url = parts[0].strip()
         custom_name = parts[1].strip() if len(parts) > 1 else None
         try:
-            url = normalize_zee5_url(raw_url)
+            url = normalize_jiohotstar_url(raw_url)
         except Exception as exc:
             await message.reply_text(f"❌ Link error: {exc}")
             return
@@ -196,13 +205,10 @@ async def handle_user_inputs(client, message):
                 ch for ch in custom_name if ch.isalnum() or ch in " ._-"
             ).strip(" .")[:100] or None
 
-        from urllib.parse import urlparse
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
-        if parsed.scheme not in ("http", "https") or not (
-            host == "zee5.com" or host.endswith(".zee5.com")
-        ):
-            await message.reply_text("❌ Please send a valid https://www.zee5.com link.")
+        if parsed.scheme not in ("http", "https") or not _is_jiohotstar_host(host):
+            await message.reply_text("❌ Please send a valid https://www.jiohotstar.com link.")
             return
 
         USER_URLS[user_id] = {"url": url, "custom_name": custom_name}
@@ -210,25 +216,15 @@ async def handle_user_inputs(client, message):
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("🎵 Extract MP3 Audio", callback_data="dl|audio|mp3")],
             [
-                InlineKeyboardButton("📹 144p", callback_data="dl|video|144"),
-                InlineKeyboardButton("📹 240p", callback_data="dl|video|240")
-            ],
-            [
-                InlineKeyboardButton("📹 360p", callback_data="dl|video|360"),
+                InlineKeyboardButton("📹 180p", callback_data="dl|video|180"),
+                InlineKeyboardButton("📹 240p", callback_data="dl|video|240"),
                 InlineKeyboardButton("📹 480p", callback_data="dl|video|480")
-            ],
-            [
-                InlineKeyboardButton("📹 576p", callback_data="dl|video|576"),
-                InlineKeyboardButton("📹 720p", callback_data="dl|video|720")
-            ],
-            [
-                InlineKeyboardButton("📹 1080p", callback_data="dl|video|1080")
             ]
         ])
-        await message.reply_text("📥 Zee5 link detected! Please select your required format:", reply_markup=keyboard)
+        await message.reply_text("📥 JioHotstar link detected! Please select your required format:", reply_markup=keyboard)
     else:
         if not state:
-            await message.reply_text("❌ Please send a valid Zee5 link with `-n custom_name` or use `/settings`.")
+            await message.reply_text("❌ Please send a valid JioHotstar link with `-n custom_name` or use `/settings`.")
 
 # ഡൗൺലോഡ് പ്രോസസ്സ് ഹാൻഡ്‌ലർ
 @app.on_callback_query(filters.regex("^dl\|"))
@@ -320,7 +316,7 @@ async def download_media(client, callback_query: CallbackQuery):
                 chat_id=callback_query.message.chat.id,
                 audio=filename,
                 thumb=thumb_path,
-                caption="🎵 Here is your Zee5 MP3 Audio!"
+                caption="🎵 Here is your JioHotstar MP3 Audio!"
             )
         else:
             file_name = os.path.basename(filename)
@@ -332,7 +328,7 @@ async def download_media(client, callback_query: CallbackQuery):
                 file_name=file_name,
                 duration=duration,
                 thumb=thumb_path,
-                caption=f"📹 Here is your Zee5 Video ({quality}p)!"
+                caption=f"📹 Here is your JioHotstar Video ({quality}p)!"
             )
 
         await status_msg.delete()
@@ -355,5 +351,5 @@ async def download_media(client, callback_query: CallbackQuery):
             pass
 
 if __name__ == "__main__":
-    logger.info("Starting Zee5 link bot...")
+    logger.info("Starting JioHotstar link bot...")
     app.run()
